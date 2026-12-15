@@ -12,7 +12,8 @@ uint64_t pollard_rho(uint64_t n) {
         auto f = [&](uint64_t x) {
             return (uint64_t)(((__uint128_t)x * x + c) % n);
         };
-        // One gcd per M steps. If a batch overshoots to n, redo it step by step.
+        // One gcd per M steps. If a batch overshoots to n, redo it step by
+        // step.
         const int M = 128;
         uint64_t x, y = 2, ys, g = 1, q = 1;
         for (int r = 1; g == 1; r <<= 1) {

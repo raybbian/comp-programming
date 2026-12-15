@@ -68,7 +68,8 @@ struct segtree : M {
         return d[1];
     }
     // Largest r with g(query(l, r - 1)) true. Needs g(e()) and g monotone.
-    //   t.max_right(l, [&](auto v) { return v >= k; });  // min: first i >= l with a[i] < k, else n
+    // On min, the first i >= l with a[i] < k, else n:
+    //   t.max_right(l, [&](auto v) { return v >= k; });
     template <typename G>
     int max_right(int l, G g) const {
         assert(0 <= l && l <= n);
@@ -77,7 +78,8 @@ struct segtree : M {
         l += sz;
         Value sm = M::e();
         do {
-            while (l % 2 == 0) l >>= 1;
+            while (l % 2 == 0)
+                l >>= 1;
             if (!g(M::op(sm, d[l]))) {
                 while (l < sz) {
                     l = 2 * l;
@@ -94,7 +96,8 @@ struct segtree : M {
         return n;
     }
     // Smallest l with g(query(l, r)) true.
-    //   t.min_left(r, [&](auto v) { return v >= k; }) - 1;  // min: last i <= r with a[i] < k, else -1
+    // On min, the last i <= r with a[i] < k, else -1:
+    //   t.min_left(r, [&](auto v) { return v >= k; }) - 1;
     template <typename G>
     int min_left(int r, G g) const {
         assert(0 <= r && r < n);
@@ -103,7 +106,8 @@ struct segtree : M {
         Value sm = M::e();
         do {
             r--;
-            while (r > 1 && (r % 2)) r >>= 1;
+            while (r > 1 && (r % 2))
+                r >>= 1;
             if (!g(M::op(d[r], sm))) {
                 while (r < sz) {
                     r = 2 * r + 1;

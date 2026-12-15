@@ -36,8 +36,7 @@ private:
     std::vector<int> height, euler, first;
     ds::sparse_table<int, by_height> st;
 
-    void dfs(int v, int p, int h,
-             const std::vector<std::vector<int>> &adj) {
+    void dfs(int v, int p, int h, const std::vector<std::vector<int>> &adj) {
         height[v] = h;
         first[v] = (int)euler.size();
         euler.push_back(v);

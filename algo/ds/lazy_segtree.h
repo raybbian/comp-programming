@@ -1,44 +1,13 @@
 #pragma once
 #include "algo/common.h"
+#include "algo/ds/lazy.h"
 #include "algo/ds/monoid.h"
 #include "algo/utils/bits.h"
 
 namespace algo::ds {
 
-// Range add.
-template <typename M>
-struct add_lazy : M {
-    using Value = typename M::Value;
-    using Update = Value;
-    static Update id() {
-        return Update(0);
-    }
-    static Update composition(Update f, Update g) {
-        return f + g;
-    }
-    static Value mapping(Update f, Value x, int64_t len) {
-        return x + M::repeat(f, len);
-    }
-};
-
-// Range assign. nullopt = no update.
-template <typename M>
-struct assign_lazy : M {
-    using Value = typename M::Value;
-    using Update = std::optional<Value>;
-    static Update id() {
-        return std::nullopt;
-    }
-    static Update composition(Update f, Update g) {
-        return f ? f : g;
-    }
-    static Value mapping(Update f, Value x, int64_t len) {
-        return f ? M::repeat(*f, len) : x;
-    }
-};
-
 // Range update, range query. 0-indexed, inclusive.
-//   lazy_segtree<add_sum<int64_t>> t(a);  // aliases at bottom
+//   lazy_segtree<add_sum<int64_t>> t(a);  // policies in lazy.h
 //   t.apply(l, r, 5);                     // a[l..r] += 5
 //   t.query(l, r);                        // a[l] + ... + a[r]
 //
@@ -49,8 +18,12 @@ struct assign_lazy : M {
 //       static Value op(Value a, Value b) { return a + b; }
 //       static Value e() { return 0; }
 //       static Update id() { return 0; }
-//       static Update composition(Update f, Update g) { return f + g; }  // g then f
-//       static Value mapping(Update f, Value x, int len) { return x + f * len; }  // len optional
+//       static Update composition(Update f, Update g) {  // g then f
+//           return f + g;
+//       }
+//       static Value mapping(Update f, Value x, int len) {  // len optional
+//           return x + f * len;
+//       }
 //   };
 template <typename P>
 struct lazy_segtree : P {
@@ -125,7 +98,8 @@ struct lazy_segtree : P {
         }
     }
     // Largest r with g(query(l, r - 1)) true. Needs g(e()) and g monotone.
-    //   t.max_right(l, [&](auto v) { return v >= k; });  // min: first i >= l with a[i] < k, else n
+    // On min, the first i >= l with a[i] < k, else n:
+    //   t.max_right(l, [&](auto v) { return v >= k; });
     template <typename G>
     int max_right(int l, G g) {
         assert(0 <= l && l <= n);
@@ -136,7 +110,8 @@ struct lazy_segtree : P {
         Value sm = P::e();
         int len = 1;
         do {
-            while (l % 2 == 0) l >>= 1, len <<= 1;
+            while (l % 2 == 0)
+                l >>= 1, len <<= 1;
             if (!g(P::op(sm, d[l]))) {
                 while (l < sz) {
                     push(l, len >> 1);
@@ -154,7 +129,8 @@ struct lazy_segtree : P {
         return n;
     }
     // Smallest l with g(query(l, r)) true.
-    //   t.min_left(r, [&](auto v) { return v >= k; }) - 1;  // min: last i <= r with a[i] < k, else -1
+    // On min, the last i <= r with a[i] < k, else -1:
+    //   t.min_left(r, [&](auto v) { return v >= k; }) - 1;
     template <typename G>
     int min_left(int r, G g) {
         assert(0 <= r && r < n);
@@ -166,7 +142,8 @@ struct lazy_segtree : P {
         int len = 1;
         do {
             r--;
-            while (r > 1 && (r % 2)) r >>= 1, len <<= 1;
+            while (r > 1 && (r % 2))
+                r >>= 1, len <<= 1;
             if (!g(P::op(d[r], sm))) {
                 while (r < sz) {
                     push(r, len >> 1);
@@ -197,7 +174,8 @@ struct lazy_segtree : P {
     }
 
 private:
-    // Children of k are 2k, 2k+1; leaf i is sz + i. lz[k] is pending for k's children.
+    // Children of k are 2k, 2k+1; leaf i is sz + i. lz[k] is pending for k's
+    // children.
     int n, sz, lg;
     std::vector<Value> d;
     std::vector<Update> lz;
@@ -240,18 +218,5 @@ private:
         }
     }
 };
-
-template <typename T>
-using add_sum = add_lazy<sum_monoid<T>>;
-template <typename T>
-using add_min = add_lazy<min_monoid<T>>;
-template <typename T>
-using add_max = add_lazy<max_monoid<T>>;
-template <typename T>
-using assign_sum = assign_lazy<sum_monoid<T>>;
-template <typename T>
-using assign_min = assign_lazy<min_monoid<T>>;
-template <typename T>
-using assign_max = assign_lazy<max_monoid<T>>;
 
 } // namespace algo::ds

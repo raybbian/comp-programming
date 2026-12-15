@@ -40,8 +40,7 @@ struct sparse_table {
         std::copy(a.begin(), a.end(), st[0].begin());
         for (int i = 1; i <= k; i++) {
             for (int j = 0; j + (1 << i) <= n; j++) {
-                st[i][j] =
-                    op(st[i - 1][j], st[i - 1][j + (1 << (i - 1))]);
+                st[i][j] = op(st[i - 1][j], st[i - 1][j + (1 << (i - 1))]);
             }
         }
     }

@@ -3,7 +3,8 @@
 
 namespace algo::ds {
 
-// op combines, e() is empty, repeat(x, len) is x combined with itself len times.
+// op combines, e() is empty, repeat(x, len) is x combined with itself len
+// times.
 template <typename T>
 struct sum_monoid {
     using Value = T;

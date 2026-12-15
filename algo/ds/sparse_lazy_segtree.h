@@ -1,6 +1,6 @@
 #pragma once
 #include "algo/common.h"
-#include "algo/ds/lazy_segtree.h"
+#include "algo/ds/lazy.h"
 
 namespace algo::ds {
 
