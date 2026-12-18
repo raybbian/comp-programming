@@ -1,10 +1,12 @@
 """Offline tests: python -m unittest test_pg   (no network, no credentials)."""
 import copy
 import hashlib
+import io
 import os
 import sys
 import tempfile
 import unittest
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -44,6 +46,55 @@ def sample_state():
     return st
 
 
+# The 80 methods of https://codeforces.github.io/polygon-misc/API as of 2026-12-17.
+DOCUMENTED = """
+problems.list problem.create contest.problems
+problem.accesses problem.setAccess
+problem.info problem.updateInfo problem.note problem.saveNote
+problem.updateWorkingCopy problem.discardWorkingCopy problem.commitChanges
+problem.statements problem.renderStatements problem.saveStatement problem.deleteStatement
+problem.statementResources problem.viewStatementResource problem.saveStatementResource
+problem.deleteStatementResource
+problem.checker problem.validator problem.extraValidators problem.interactor problem.validatorTests
+problem.saveValidatorTest problem.deleteValidatorTest problem.checkerTests problem.saveCheckerTest
+problem.deleteCheckerTest problem.setValidator problem.setChecker problem.setInteractor
+problem.files problem.solutions problem.viewFile problem.viewSolution problem.saveFile problem.deleteFile
+problem.saveSolution problem.editSolutionExtraTags problem.deleteSolution
+problem.script problem.clearScript problem.tests problem.previewTests problem.testInput problem.testAnswer
+problem.saveScript problem.saveTest problem.deleteTest
+problem.setTestGroup problem.enableGroups problem.enablePoints problem.enableTreatPointsFromCheckerAsPercent
+problem.viewTestGroup problem.saveTestGroup problem.viewTags problem.saveTags problem.viewGeneralDescription
+problem.saveGeneralDescription problem.viewGeneralTutorial problem.saveGeneralTutorial
+problem.materials problem.setMaterial
+problem.packages problem.package problem.buildPackage
+problem.invocations problem.invocation problem.cautions
+problem.issues problem.addIssue problem.updateIssue
+problem.stresses problem.saveStress problem.deleteStress problem.runStresses problem.cancelStresses
+problem.addStressCountertest
+""".split()
+
+
+class FakeApi:
+    """Answers from a table of method -> result, and records the calls."""
+    url = "https://polygon.example/api/"
+
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+
+    def call(self, method, **params):
+        self.calls.append((method, params))
+        return self.answers.get(method)
+
+    raw = call
+
+
+def package(url='url="https://polygon.example/p1AbCdE/me/sample"'):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.writestr("problem.xml", f'<?xml version="1.0"?><problem revision="3" short-name="sample" {url}/>')
+    return data.getvalue()
+
+
 def descriptions(local, remote, prune=False):
     return [d for d, _ in sync.plan(None, 1, local, remote, prune=prune)]
 
@@ -59,6 +110,10 @@ class SpecTests(unittest.TestCase):
             args = parser.parse_args(argv)
             self.assertEqual(args._method, method, path)
             self.assertIn(kind, ("json", "raw", "none"))
+
+    def test_every_documented_method_has_a_command(self):
+        self.assertEqual(len(DOCUMENTED), 80)
+        self.assertEqual(sorted({m[1] for m in METHODS}), sorted(DOCUMENTED))
 
     def test_api_parameters_do_not_shadow_cli_flags(self):
         reserved = {"problem", "json", "out_file", "pin", "func", "_method", "_spec", "_kind", "_fixed"}
@@ -95,6 +150,60 @@ class ApiTests(unittest.TestCase):
         self.assertIsNone(api._api_failure(b'{"status":"FAILED","comment":"no","mine":1}'))   # a user's JSON file
         self.assertIsNone(api._api_failure(b'{"status":"OK","result":1}'))
         self.assertIsNone(api._api_failure(b"int main() {}"))
+
+
+class AccessAndLinkTests(unittest.TestCase):
+    PROBLEM = {"id": 7, "owner": "me", "name": "sample", "revision": 3, "latestPackage": 3, "modified": False}
+
+    def setUp(self):
+        self.links = pg.LINKS
+        pg.LINKS = os.path.join(tempfile.mkdtemp(), "links.json")
+
+    def tearDown(self):
+        pg.LINKS = self.links
+
+    def test_link_is_read_from_the_smallest_ready_package_once(self):
+        fake = FakeApi({"problem.package": package(), "problem.packages": [
+            {"id": 1, "state": "READY", "type": "standard"}, {"id": 2, "state": "READY", "type": "linux"},
+            {"id": 3, "state": "READY", "type": "standard"}, {"id": 4, "state": "FAILED", "type": "standard"}]})
+        for _ in range(2):
+            self.assertEqual(pg.problem_link(fake, self.PROBLEM), "https://polygon.example/p1AbCdE/me/sample")
+        self.assertEqual([c for c in fake.calls if c[0] == "problem.package"],
+                         [("problem.package", {"problemId": 7, "packageId": 3, "type": "standard"})])
+
+    def test_no_link_without_a_ready_package(self):
+        fake = FakeApi({"problem.packages": [{"id": 1, "state": "RUNNING", "type": "standard"}]})
+        self.assertIsNone(pg.problem_link(fake, self.PROBLEM))
+        self.assertIsNone(pg.problem_link(FakeApi({"problem.packages": [{"id": 1, "state": "READY", "type": "linux"}],
+                                                   "problem.package": package(url="")}), self.PROBLEM))
+
+    def test_grant_changes_access_only_when_it_is_missing(self):
+        accesses = [{"login": "@group", "accessType": "WRITE"}, {"login": "codeforces", "accessType": "READ"},
+                    {"login": "me", "accessType": "OWNER"}]
+        fake = FakeApi({"problem.accesses": accesses})
+        self.assertEqual(pg.grant(fake, 7, "codeforces"), "codeforces already has READ access")
+        self.assertEqual([c[0] for c in fake.calls], ["problem.accesses"])
+        self.assertEqual(pg.grant(fake, 7, "codeforces", "WRITE"), "gave codeforces WRITE access")
+        self.assertEqual(pg.grant(fake, 7, "tester"), "gave tester READ access")
+        self.assertEqual(fake.calls[-1], ("problem.setAccess", {"problemId": 7, "login": "tester",
+                                                                "accessType": "READ"}))
+
+    def test_package_warnings(self):
+        self.assertEqual(pg.package_warnings(self.PROBLEM), [])
+        stale = dict(self.PROBLEM, revision=5, modified=True)
+        self.assertEqual(len(pg.package_warnings(stale)), 2)
+        self.assertIn("pg build", pg.package_warnings({"id": 7, "name": "new", "revision": 1})[0])
+
+    def test_commands_parse(self):
+        parser = pg.build_parser()
+        args = parser.parse_args(["gym", "--contest", "12"])
+        self.assertEqual((args.func, args.contest, args.login), (pg.cmd_gym, "12", "codeforces"))
+        self.assertEqual(parser.parse_args(["link", "-p", "sample"]).func, pg.cmd_link)
+        args = parser.parse_args(["contest", "access", "12", "tester", "NONE"])
+        self.assertEqual((args.func, args.contest, args.login, args.access_type),
+                         (pg.cmd_contest_access, "12", "tester", "NONE"))
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["contest", "access", "12", "tester", "OWNER"])
 
 
 class SyncTests(unittest.TestCase):

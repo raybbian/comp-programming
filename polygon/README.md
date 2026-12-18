@@ -9,6 +9,7 @@ cd downhill                       # edit solutions, statements, tests, problem.j
 pg diff                           # what push would change
 pg push --commit -m "new tests"   # upload only what differs, then commit
 pg build                          # build + verify a package, print the verdict table
+pg gym                            # let Codeforces read the problem, print the link a gym asks for
 ```
 
 ## Setup
@@ -72,6 +73,32 @@ changed in the web UI are not noticed until an invocation exists.
 | `pg stress set --script-pattern "gen [1..10]" --solution-names wa.cpp` | create a stress |
 | `pg stress watch --run [INDICES]` | run stresses, wait, print countertests |
 | `pg stress add-test INDEX` | add the countertest to the tests |
+| `pg access ls` / `pg access set LOGIN READ\|WRITE\|NONE` | direct access of a user (`NONE` revokes) |
+| `pg contest access CONTEST LOGIN READ\|WRITE\|NONE` | the same on every problem of a contest |
+| `pg link [--contest ID]` | the problem's Polygon URL |
+| `pg gym [--contest ID]` | give `codeforces` READ access, print the URL |
+
+## Adding a problem to a Codeforces gym or mashup
+
+Codeforces imports a problem by its Polygon URL, and its `codeforces` user must be able to read the
+problem. `pg gym` does both halves that used to need the web UI:
+
+```
+pg build                # Codeforces takes the newest package
+pg gym                  # gives codeforces READ access if it has none, prints the URL
+pg gym --contest 12345  # the same for every problem of a Polygon contest, one "A  URL" line each
+```
+
+The URL goes to stdout and the notes to stderr, so `pg gym | clip` copies just the link. `pg gym` warns
+when there is no package, when the newest package is older than the latest revision, and when the
+working copy has uncommitted changes. `--login NAME` shares with another user instead.
+
+No API method returns the URL (`https://polygon.codeforces.com/pCODE/owner/name`), but the `problem.xml`
+of every package records it. `pg link` reads it from the smallest READY package, so the problem needs
+one built package, and remembers it in `.pg-links.json` next to `.env` (git-ignored, safe to delete).
+
+Changing access needs your own direct WRITE or OWNER access to the problem (access through a group is
+not enough), takes effect at once without a commit, and is limited to 60 changes a minute.
 
 ## One command per API method
 
@@ -116,6 +143,7 @@ These need the web UI, because the documented API has no method for them:
 - create or delete testsets; upload tests as an archive (`pg push` uploads them one by one instead)
 - set extra validators (they can only be listed); set a problem's pin code
 - give access to a user group; assign reviewer/supervisor/translator roles
+- return a problem's URL (`pg link` reads it from a package instead)
 - read per-group solution tags directly (see above)
 
 ## Notes

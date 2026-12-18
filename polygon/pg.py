@@ -6,6 +6,7 @@
     pg diff                          what push would change
     pg push --commit -m "message"    upload the changes and commit them
     pg build                         build + verify a package, print the verdict table
+    pg gym                           let Codeforces read the problem, print the link a gym asks for
     pg <group> <verb> ...            one command per API method (pg --help lists them)
     pg api METHOD key=value ...      any API method, including ones added later
 
@@ -13,16 +14,19 @@ The problem is taken from -p ID|NAME, else POLYGON_PROBLEM, else problem.json in
 """
 import argparse
 import base64
+import io
 import json
 import os
 import re
 import sys
 import time
+import zipfile
+from xml.etree import ElementTree
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import sync  # noqa: E402
-from api import Polygon, PolygonError  # noqa: E402
+from api import HERE, Polygon, PolygonError  # noqa: E402
 from methods import METHODS, parse_spec  # noqa: E402
 
 
@@ -428,6 +432,133 @@ def cmd_status(args):
         print(f"  package warning: {w}")
 
 
+# -- access and links -----------------------------------------------------
+
+LINKS = os.path.join(HERE, ".pg-links.json")    # problem URLs already read from a package
+ACCESS_RANK = {"READ": 1, "WRITE": 2, "OWNER": 3}
+PACKAGE_SIZE_ORDER = {"standard": 0, "linux": 1, "windows": 2}
+
+
+def package_url(data):
+    """The problem URL that a package zip records in its problem.xml."""
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return ElementTree.fromstring(z.read("problem.xml")).get("url")
+
+
+def problem_link(api, p):
+    """Polygon URL of `p` (a Problem object of the API), or None while it has no READY package.
+
+    No API method returns the URL (https://polygon.codeforces.com/pCODE/owner/name), and the code in it
+    cannot be computed. The problem.xml of every package has it, so it is read from the smallest READY
+    package once and remembered in .pg-links.json.
+    """
+    key = f"{api.url}{p['id']}/{p.get('owner')}/{p.get('name')}"
+    try:
+        with open(LINKS, encoding="utf-8") as f:
+            links = json.load(f)
+    except (OSError, ValueError):
+        links = {}
+    if key not in links:
+        ready = [x for x in api.call("problem.packages", problemId=p["id"]) if x["state"] == "READY"]
+        if not ready:
+            return None
+        best = min(ready, key=lambda x: (PACKAGE_SIZE_ORDER.get(x["type"], 3), -x["id"]))
+        print(f"reading the link of {p.get('name')} from package {best['id']} ...", file=sys.stderr)
+        url = package_url(api.raw("problem.package", problemId=p["id"], packageId=best["id"], type=best["type"]))
+        if not url:
+            return None
+        links[key] = url
+        with open(LINKS, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(links, f, indent=1, sort_keys=True)
+    return links[key]
+
+
+def grant(api, pid, login, access="READ"):
+    """Give `login` direct access to a problem unless it already has that much. Returns what happened."""
+    have = {a["login"]: a["accessType"] for a in api.call("problem.accesses", problemId=pid)}
+    if ACCESS_RANK.get(have.get(login), 0) >= ACCESS_RANK[access]:
+        return f"{login} already has {have[login]} access"
+    api.call("problem.setAccess", problemId=pid, login=login, accessType=access)
+    return f"gave {login} {access} access"
+
+
+def package_warnings(p):
+    """Why the newest package of `p` is not what Codeforces should import, if so."""
+    out = []
+    if not p.get("latestPackage"):
+        out.append("no package is built yet, run `pg build`")
+    elif p["latestPackage"] < p.get("revision", 0):
+        out.append(f"the newest package is for revision {p['latestPackage']}, the problem is at revision "
+                   f"{p['revision']}; run `pg build` to ship the latest")
+    if p.get("modified"):
+        out.append("your working copy has uncommitted changes, which no package contains")
+    return out
+
+
+def selected(api, args):
+    """[(contest index or None, Problem)]: every problem of --contest, else the chosen problem."""
+    if getattr(args, "contest", None):
+        return sorted(api.call("contest.problems", contestId=args.contest).items())
+    pid = problem_id(api, args)
+    found = [p for p in api.call("problems.list", id=pid) if p["id"] == pid]
+    if not found:
+        raise SystemExit(f"problem {pid} is not among the problems you can access")
+    return [(None, found[0])]
+
+
+def cmd_link(args):
+    api = Polygon(pin=args.pin)
+    missing = 0
+    for index, p in selected(api, args):
+        url = problem_link(api, p)
+        if url:
+            print(f"{index}  {url}" if index else url)
+        else:
+            missing += 1
+            print(f"{p['name']}: the link is read from a package and none is READY; run `pg build`",
+                  file=sys.stderr)
+    if missing:
+        raise SystemExit(1)
+
+
+def cmd_gym(args):
+    """Notes go to stderr, so that stdout holds only the links."""
+    api = Polygon(pin=args.pin)
+    failed = 0
+    for index, p in selected(api, args):
+        who = (f"{index} " if index else "") + p["name"]
+        try:
+            note = grant(api, p["id"], args.login, "READ")
+            url = problem_link(api, p)
+        except PolygonError as e:
+            failed += 1
+            print(f"{who}: FAILED: {e.comment}", file=sys.stderr)
+            continue
+        print(f"{who}: {note}", file=sys.stderr)
+        for w in package_warnings(p):
+            print(f"  warning: {w}", file=sys.stderr)
+        if url:
+            print(f"{index}  {url}" if index else url)
+        else:
+            failed += 1
+    if failed:
+        raise SystemExit(1)
+
+
+def cmd_contest_access(args):
+    api = Polygon(pin=args.pin)
+    failed = 0
+    for index, p in selected(api, args):
+        try:
+            api.call("problem.setAccess", problemId=p["id"], login=args.login, accessType=args.access_type)
+            print(f"  ok    {index} {p['name']}: {args.login} {args.access_type}")
+        except PolygonError as e:
+            failed += 1
+            print(f"  FAIL  {index} {p['name']} -> {e.comment}")
+    if failed:
+        raise SystemExit(1)
+
+
 # -- parser ---------------------------------------------------------------
 
 class Tree:
@@ -536,6 +667,20 @@ def build_parser():
     c.add_argument("--run", action="store_true", help="start them first")
     c.set_defaults(func=cmd_stress_watch)
     tree.add("status", "revision, uncommitted changes and cautions").set_defaults(func=cmd_status)
+    c = tree.add("link", "print the problem's Polygon URL (read from a built package)")
+    c.add_argument("--contest", metavar="ID", help="every problem of this Polygon contest")
+    c.set_defaults(func=cmd_link)
+    c = tree.add("gym", "give the codeforces user READ access and print the URL to add the problem to a gym "
+                        "or mashup")
+    c.add_argument("--contest", metavar="ID", help="every problem of this Polygon contest")
+    c.add_argument("--login", default="codeforces", help="user to give READ access (default: codeforces)")
+    c.set_defaults(func=cmd_gym)
+    c = tree.add("contest access", "READ, WRITE or NONE for a user on every problem of a contest  "
+                                   "[problem.setAccess]")
+    c.add_argument("contest", metavar="CONTEST-ID")
+    c.add_argument("login")
+    c.add_argument("access_type", metavar="ACCESS-TYPE", choices=["READ", "WRITE", "NONE"])
+    c.set_defaults(func=cmd_contest_access)
     return parser
 
 

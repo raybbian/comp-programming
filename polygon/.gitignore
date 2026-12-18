@@ -1,3 +1,4 @@
 .env
 __pycache__/
 .pg-cache.json
+.pg-links.json
